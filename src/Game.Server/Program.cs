@@ -11,13 +11,15 @@ var rabbitOptions = RabbitMqConnectionOptions.FromConfiguration(builder.Configur
 await using var rabbitPublisher = new RabbitGameEventPublisher(rabbitOptions);
 
 // 3. Llamar a InitializeAsync() para inicializar la conexión y el canal de RabbitMQ.
+var rabbitConnected = false;
 try
 {
     await rabbitPublisher.InitializeAsync();
+    rabbitConnected = true;
 }
 catch (GameEventDeliveryException ex)
 {
-    Console.WriteLine($"Advertencia RabbitMQ: {ex.Message}");
+    Console.WriteLine($"[AVISO] RabbitMQ: {ex.Message}");
 }
 
 // 4. Registrar RabbitGameEventPublisher como singleton en el contenedor de servicios, con el evento de publicación creado.
@@ -30,6 +32,17 @@ builder.WebHost.UseUrls(serverAddress);
 
 builder.WebHost.ConfigureKestrel(options =>
     options.ConfigureEndpointDefaults(endpoint => endpoint.Protocols = HttpProtocols.Http2));
+
+// Diagnóstico de inicio seguro (sin exponer contraseñas)
+Console.WriteLine("==================================================");
+Console.WriteLine("        DISTRIBUTED DICE GAME - SERVER           ");
+Console.WriteLine("==================================================");
+Console.WriteLine($" [DIAG] gRPC Endpoint  : {serverAddress}");
+Console.WriteLine($" [DIAG] RabbitMQ Host  : {rabbitOptions.Host}:{rabbitOptions.Port}");
+Console.WriteLine($" [DIAG] RabbitMQ User  : {rabbitOptions.UserName}");
+Console.WriteLine($" [DIAG] Exchange       : {RabbitGameEventPublisher.ExchangeName}");
+Console.WriteLine($" [DIAG] Broker Status  : {(rabbitConnected ? "CONECTADO (Listo para eventos multicast)" : "DESCONECTADO (Modo degradado gRPC-only)")}");
+Console.WriteLine("==================================================");
 
 // añadir servicios gRPC y registrar GameCoordinator y RandomDiceRoller como singleton
 builder.Services.AddGrpc();
