@@ -9,9 +9,6 @@ namespace Game.Server;
 public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
     : IGameEventPublisher, IAsyncDisposable
 {
-    public const string ExchangeName = "distributed-dice";
-    public const string TurnRoutingKey = "game.turn";
-    public const string ScoresRoutingKey = "game.scores";
     public RabbitMqConnectionOptions ConnectionOptions { get; } = options;
 
     private readonly SemaphoreSlim _connectionGate = new(1, 1);
@@ -36,23 +33,21 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
 
     public async ValueTask PublishAsync(GameEvent gameEvent, CancellationToken cancellationToken)
     {
-        var message = RabbitGameEventSerializer.Serialize(gameEvent);
+        var message = RabbitGameEventSerializer.Serialize(gameEvent, ConnectionOptions);
         try
         {
             var channel = await GetChannelAsync(cancellationToken);
-            // Publicar el mensaje en el exchange con la routing key y el body del mensaje.
-
-            //--------
+            await channel.BasicPublishAsync(
+                exchange: ConnectionOptions.ExchangeName,
+                routingKey: message.RoutingKey,
+                body: message.Body,
+                cancellationToken: cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (IsBrokerFailure(exception))
         {
             throw new GameEventDeliveryException(
-                $"No se pudo publicar el evento {message.RoutingKey} en RabbitMQ.",
-                exception);
+                $"No se pudo publicar el evento {message.RoutingKey} en RabbitMQ.", exception);
         }
     }
 
@@ -82,27 +77,30 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
                 await _connection.DisposeAsync();
                 _connection = null;
             }
-            try{
-            /*
-            1. Crea la factoria de conexiones, 
-            2. inicializa la conexión, 
-            3. el canal
-            4. y declara el exchange. 
-            Si ocurre un error, se liberan los recursos y se lanza la excepción.
-             */
-            
+
+            try
+            {
+                var factory = new ConnectionFactory
+                {
+                    HostName = ConnectionOptions.Host,
+                    Port = ConnectionOptions.Port,
+                    UserName = ConnectionOptions.UserName,
+                    Password = ConnectionOptions.Password
+                };
+                _connection = await factory.CreateConnectionAsync(cancellationToken);
+                _channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
+                await _channel.ExchangeDeclareAsync(
+                    exchange: ConnectionOptions.ExchangeName,
+                    type: ExchangeType.Topic,
+                    durable: true,
+                    autoDelete: false,
+                    cancellationToken: cancellationToken);
                 return _channel;
             }
             catch
             {
-                if (_channel is not null)
-                {
-                    await _channel.DisposeAsync();
-                    _channel = null;
-                }
-
-                await _connection.DisposeAsync();
-                _connection = null;
+                if (_channel is not null) { await _channel.DisposeAsync(); _channel = null; }
+                if (_connection is not null) { await _connection.DisposeAsync(); _connection = null; }
                 throw;
             }
         }
@@ -111,9 +109,6 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
             _connectionGate.Release();
         }
     }
-
-    private static bool IsBrokerFailure(Exception exception) =>
-        exception is RabbitMQClientException or IOException or SocketException or TimeoutException;
 
     public async ValueTask DisposeAsync()
     {
@@ -135,8 +130,9 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
         finally
         {
             _connectionGate.Release();
-            _connectionGate.Dispose();
         }
     }
 
+    private static bool IsBrokerFailure(Exception exception) =>
+        exception is BrokerUnreachableException or SocketException or IOException or TimeoutException;
 }

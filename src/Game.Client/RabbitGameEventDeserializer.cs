@@ -6,17 +6,20 @@ namespace Game.Client;
 
 public static class RabbitGameEventDeserializer
 {
-    public static GameEvent Deserialize(string routingKey, ReadOnlyMemory<byte> body)
+    public static GameEvent Deserialize(
+        string routingKey,
+        ReadOnlyMemory<byte> body,
+        RabbitMqConnectionOptions options)
     {
         var json = Encoding.UTF8.GetString(body.Span);
-        return routingKey switch
-        {
-            RabbitGameEventSubscriber.TurnRoutingKey => DeserializeTurn(
-                JsonParser.Default.Parse<Game.Contracts.TurnEvent>(json)),
-            RabbitGameEventSubscriber.ScoresRoutingKey => DeserializeScores(
-                JsonParser.Default.Parse<Game.Contracts.ScoresEvent>(json)),
-            _ => throw new InvalidDataException($"Routing key RabbitMQ no soportada: {routingKey}.")
-        };
+        if (routingKey == options.TurnRoutingKey)
+            return DeserializeTurn(
+                JsonParser.Default.Parse<Game.Contracts.TurnEvent>(json));
+        if (routingKey == options.ScoresRoutingKey)
+            return DeserializeScores(
+                JsonParser.Default.Parse<Game.Contracts.ScoresEvent>(json));
+        throw new InvalidDataException(
+            $"Routing key RabbitMQ no soportada: {routingKey}.");
     }
 
     private static TurnChangedEvent DeserializeTurn(Game.Contracts.TurnEvent message) =>
