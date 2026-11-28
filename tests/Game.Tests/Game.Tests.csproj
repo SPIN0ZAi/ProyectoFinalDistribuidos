@@ -20,6 +20,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Game.Core\Game.Core.csproj" />
+    <ProjectReference Include="..\..\src\Game.Server\Game.Server.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\Game.Client\RabbitGameEventDeserializer.cs" Link="RabbitGameEventDeserializer.cs" />
+    <Compile Include="..\..\src\Game.Client\RabbitGameEventSubscriber.cs" Link="RabbitGameEventSubscriber.cs" />
+    <Compile Include="..\..\src\Game.Client\RabbitMqConnectionOptions.cs" Link="RabbitMqConnectionOptions.cs" />
+    <Compile Include="..\..\src\Game.Client\IPlayerEventSubscriber.cs" Link="IPlayerEventSubscriber.cs" />
+    <Compile Include="..\..\src\Game.Client\GameEventSubscriptionException.cs" Link="GameEventSubscriptionException.cs" />
   </ItemGroup>
 
 </Project>
