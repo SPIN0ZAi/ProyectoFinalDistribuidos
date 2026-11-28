@@ -40,9 +40,11 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
         try
         {
             var channel = await GetChannelAsync(cancellationToken);
-            // Publicar el mensaje en el exchange con la routing key y el body del mensaje.
-
-            //--------
+            await channel.BasicPublishAsync(
+                exchange: ExchangeName,
+                routingKey: message.RoutingKey,
+                body: message.Body,
+                cancellationToken: cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -82,15 +84,32 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
                 await _connection.DisposeAsync();
                 _connection = null;
             }
-            try{
-            /*
-            1. Crea la factoria de conexiones, 
-            2. inicializa la conexión, 
-            3. el canal
-            4. y declara el exchange. 
-            Si ocurre un error, se liberan los recursos y se lanza la excepción.
-             */
-            
+
+            try
+            {
+                // 1. Crea la factoria de conexiones
+                var factory = new ConnectionFactory
+                {
+                    HostName = ConnectionOptions.Host,
+                    Port = ConnectionOptions.Port,
+                    UserName = ConnectionOptions.UserName,
+                    Password = ConnectionOptions.Password
+                };
+
+                // 2. inicializa la conexión
+                _connection = await factory.CreateConnectionAsync(cancellationToken);
+
+                // 3. el canal
+                _channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
+
+                // 4. y declara el exchange
+                await _channel.ExchangeDeclareAsync(
+                    exchange: ExchangeName,
+                    type: ExchangeType.Topic,
+                    durable: true,
+                    autoDelete: false,
+                    cancellationToken: cancellationToken);
+
                 return _channel;
             }
             catch
@@ -101,8 +120,12 @@ public sealed class RabbitGameEventPublisher(RabbitMqConnectionOptions options)
                     _channel = null;
                 }
 
-                await _connection.DisposeAsync();
-                _connection = null;
+                if (_connection is not null)
+                {
+                    await _connection.DisposeAsync();
+                    _connection = null;
+                }
+
                 throw;
             }
         }
