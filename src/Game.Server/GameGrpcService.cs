@@ -12,7 +12,7 @@ public sealed class GameGrpcService : GameService.GameServiceBase
 
     public GameGrpcService(GameCoordinator coordinator)
     {
-        // a completar asignación de _coordinator
+        _coordinator = coordinator;
     }
 
     public override async Task<GameReply> CreateGame(
@@ -21,8 +21,14 @@ public sealed class GameGrpcService : GameService.GameServiceBase
     {
         try
         {
-            // llamar CreateGameAsync(request.Name, request.PlayerCount, context.CancellationToken)
-            // convertir State con ToContract y devolver State + PlayerId
+            var result = await _coordinator.CreateGameAsync(
+                request.Name, request.PlayerCount, context.CancellationToken);
+
+            return new GameReply
+            {
+                State = ToContract(result.State),
+                PlayerId = result.PlayerId.ToString("D")
+            };
         }  
         catch (GameRuleException exception)
         {
@@ -36,23 +42,18 @@ public sealed class GameGrpcService : GameService.GameServiceBase
     {
         try
         {
-            // llamar JoinGameAsync
-                 
-            //--------
+            var result = await _coordinator.JoinGameAsync(request.Name, context.CancellationToken);
 
             return new GameReply
             {
                 State = ToContract(result.State),
                 PlayerId = result.PlayerId.ToString("D"),
-
                 EventDeliveryWarning = result.EventDeliveryWarning ?? string.Empty
             };
         }
         catch (GameRuleException exception)
         {
-            // Lnazar rpcException con ToRpcException
-
-            //--------
+            throw ToRpcException(exception);
         }
     }
 
@@ -78,13 +79,29 @@ public sealed class GameGrpcService : GameService.GameServiceBase
 
     public override async Task<GameReply> Roll(RollRequest request, ServerCallContext context)
     {
-        /*
-        1. Convierte el identificador de partida de la solicitud a GUID. Si no es válido, devuelve un error gRPC InvalidArgument con el mensaje «El identificador de partida no es válido.».
-        2. Convierte el identificador de jugador de la solicitud a GUID. Si no es válido, devuelve un error gRPC InvalidArgument con el mensaje «El identificador de jugador no es válido.».
-        3. Solicita al coordinador que realice la tirada de forma asíncrona, pasando ambos identificadores y el token de cancelación de la llamada.
-        4. Construye la respuesta con el estado convertido al contrato, el identificador del jugador en formato GUID D y los valores de ambos dados. Incluye la advertencia de entrega de eventos; si no existe, usa una cadena vacía.
-        5. Si el coordinador lanza una excepción de reglas del juego, conviértela en una excepción gRPC mediante ToRpcException y propágala.
-        */
+        if (!Guid.TryParse(request.GameId, out var gameId))
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "El identificador de partida no es válido."));     
+
+        if (!Guid.TryParse(request.PlayerId, out var playerId))
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "El identificador de jugador no es válido."));
+
+        try
+        {
+            var result = await _coordinator.RollAsync(gameId, playerId, context.CancellationToken);
+
+            return new GameReply
+            {
+                State = ToContract(result.State),
+                PlayerId = result.PlayerId.ToString("D"),
+                FirstDie = result.FirstDie,
+                SecondDie = result.SecondDie,
+                EventDeliveryWarning = result.EventDeliveryWarning ?? string.Empty
+            };
+        }
+        catch (GameRuleException exception)
+        {
+            throw ToRpcException(exception);
+        }
     }
 
     private static Game.Contracts.GameState ToContract(GameSnapshot state)
