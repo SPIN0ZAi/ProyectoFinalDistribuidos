@@ -599,9 +599,9 @@ public sealed class ConsoleGame(
                         cancellationToken);
 
                         // asignar a _gameId, _playerId y _currentState con los valores de result
-                    _gameId = ;
-                    _playerId = ;
-                    _currentState = ;
+                    _gameId = result.GameId;
+                    _playerId = result.PlayerId;
+                    _currentState = result.State;
                     _lastRoll = null;
                     await output.WriteLineAsync($"Partida creada. Id: {result.GameId}");
                     break;
@@ -620,7 +620,7 @@ public sealed class ConsoleGame(
                     try
                     {
                         // llamar JoinGameAsync(arguments, cancellationToken) y asignar a result
-
+                        result=await gameClient.JoinGameAsync(arguments, cancellationToken);
                         //--------
                     }
                     finally
@@ -629,9 +629,9 @@ public sealed class ConsoleGame(
                     }
     
                     // asignar a _gameId, _playerId y _currentState con los valores de result
-                    _gameId = ;
-                    _playerId = ;
-                    _currentState = ;
+                    _gameId = result.State.Id; // <-- JoinGameResult uses result.State.Id!
+                    _playerId = result.PlayerId;
+                    _currentState = result.State;
                     _lastRoll = null;
                     await output.WriteLineAsync($"Unido a la partida {result.State.Name}.");
                     foreach (var gameEvent in pendingEvents.Where(gameEvent => gameEvent.GameId == _gameId))
@@ -662,7 +662,20 @@ public sealed class ConsoleGame(
                     5. Muestra el resultado. Escribe en output los valores de ambos dados y el mensaje «Puntuación actualizada.».
                     6. Muestra la advertencia si corresponde. Llama a WriteWarningAsync con roll.EventDeliveryWarning y output, y espera a que termine.
                     */
-                    break;
+                    {
+                        if (_gameId is not Guid rollGameId || _playerId is not Guid rollPlayerId) {
+                            await output.WriteLineAsync("Primero crea o únete a una partida.");
+                            break;
+                        }
+                        if (!_eventStreamAvailable) { 
+                            _currentState = await gameClient.GetStateAsync(rollGameId, cancellationToken);
+                            await WriteSnapshotAsync(_currentState, output); 
+                        }
+                        var roll = await gameClient.RollAsync(rollGameId, rollPlayerId, cancellationToken); _currentState = roll.State; _lastRoll = (roll.FirstDie, roll.SecondDie);
+                        await output.WriteLineAsync($"Dados: {roll.FirstDie} y {roll.SecondDie}. Puntuación actualizada.");
+                        await WriteWarningAsync(roll.EventDeliveryWarning, output);
+                        break;
+                    }
                 case "":
                     break;
                 default:
