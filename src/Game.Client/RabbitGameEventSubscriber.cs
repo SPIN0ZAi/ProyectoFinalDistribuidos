@@ -14,9 +14,9 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
 {
     public RabbitMqConnectionOptions ConnectionOptions { get; } = options;
 
-    public const string ExchangeName = "distributed-dice";
-    public const string TurnRoutingKey = "game.turn";
-    public const string ScoresRoutingKey = "game.scores";
+    //public const string ExchangeName = "distributed-dice";
+    //public const string TurnRoutingKey = "game.turn";
+    //public const string ScoresRoutingKey = "game.scores";
 
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private IConnection? _connection;
@@ -43,15 +43,21 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                 1. Crea la factoría de conexiones.
                 2. Inicializa la conexión con la factoría.
                 */
+                var factory = new ConnectionFactory
+                { 
+                    HostName = ConnectionOptions.Host, 
+                    Port = ConnectionOptions.Port, 
+                    UserName = ConnectionOptions.UserName, 
+                    Password = ConnectionOptions.Password
+                };
+                var connection = await factory.CreateConnectionAsync(cancellationToken);
                 IChannel? channel = null;
                 try
                 {
                     // 3. Inicializa el canal con la conexión.
                     // 4. Declara el exchange con el nombre ExchangeName, tipo "topic" y durable.
-
-
-
-
+                    channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
+                    await channel.ExchangeDeclareAsync( exchange: ConnectionOptions.ExchangeName, type: ExchangeType.Topic, durable:true, autoDelete:false, cancellationToken: cancellationToken);
                     //--------
                     
                     /*
@@ -60,9 +66,9 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                     7. Vincula la cola al exchange con la routing key ScoresRoutingKey.
                     (o crea dos colas separadas, una para cada routing key, y vincula cada una al exchange con su routing key correspondiente)
                     */
-
-
-
+                    var queue = await channel.QueueDeclareAsync( queue:string.Empty, durable:false, exclusive:true, autoDelete:true, cancellationToken: cancellationToken);
+                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ConnectionOptions.ExchangeName, routingKey: ConnectionOptions.TurnRoutingKey, cancellationToken: cancellationToken);
+                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ConnectionOptions.ExchangeName, routingKey: ConnectionOptions.ScoresRoutingKey, cancellationToken: cancellationToken);
                     //--------
                 
                     Task HandleEventReceivedAsync(object sender, BasicDeliverEventArgs delivery)
@@ -96,27 +102,30 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                     }
 
                     // 8. Crea un consumidor asíncrono y suscríbete a los eventos Received y Shutdown con los manejadores anteriores.
-                    
-
+                    var consumer = new AsyncEventingBasicConsumer(channel); consumer.ReceivedAsync += HandleEventReceivedAsync; consumer.ShutdownAsync += HandleConsumerShutdownAsync;
                     //--------
 
                     // 9. Inicia la suscripción a la cola con el consumidor creado, usando autoAck = true.
+                    await channel.BasicConsumeAsync(queue: queue.QueueName, autoAck:true, consumer: consumer, cancellationToken: cancellationToken); 
+                    //--------
                     
-                    //--------
-
                     // 10. Asigna la conexión (connection), el canal (channel) y el canal de eventos (events) a los campos de la clase (_connection, _channel, _events).
-
+                    _connection = connection; 
+                    _channel = channel; 
+                    _events = events;
                     //--------
+
                 }
                 catch
                 {
                     if (channel is not null)
                     {
                         // dispose del canal
+                        await channel.DisposeAsync();
                     }
 
                     //dispose de la conexión
-
+                    await connection.DisposeAsync();
                     //--------
 
                     throw;
