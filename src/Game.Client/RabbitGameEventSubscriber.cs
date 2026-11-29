@@ -14,9 +14,9 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
 {
     public RabbitMqConnectionOptions ConnectionOptions { get; } = options;
 
-    //public const string ExchangeName = "distributed-dice";
-    //public const string TurnRoutingKey = "game.turn";
-    //public const string ScoresRoutingKey = "game.scores";
+    public const string ExchangeName = "distributed-dice";
+    public const string TurnRoutingKey = "game.turn";
+    public const string ScoresRoutingKey = "game.scores";
 
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private IConnection? _connection;
@@ -57,7 +57,7 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                     // 3. Inicializa el canal con la conexión.
                     // 4. Declara el exchange con el nombre ExchangeName, tipo "topic" y durable.
                     channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
-                    await channel.ExchangeDeclareAsync( exchange: ConnectionOptions.ExchangeName, type: ExchangeType.Topic, durable:true, autoDelete:false, cancellationToken: cancellationToken);
+                    await channel.ExchangeDeclareAsync(exchange: ExchangeName, type: ExchangeType.Topic, durable: true, autoDelete: false, cancellationToken: cancellationToken);
                     //--------
                     
                     /*
@@ -66,9 +66,9 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                     7. Vincula la cola al exchange con la routing key ScoresRoutingKey.
                     (o crea dos colas separadas, una para cada routing key, y vincula cada una al exchange con su routing key correspondiente)
                     */
-                    var queue = await channel.QueueDeclareAsync( queue:string.Empty, durable:false, exclusive:true, autoDelete:true, cancellationToken: cancellationToken);
-                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ConnectionOptions.ExchangeName, routingKey: ConnectionOptions.TurnRoutingKey, cancellationToken: cancellationToken);
-                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ConnectionOptions.ExchangeName, routingKey: ConnectionOptions.ScoresRoutingKey, cancellationToken: cancellationToken);
+                    var queue = await channel.QueueDeclareAsync(queue: string.Empty, durable: false, exclusive: true, autoDelete: true, cancellationToken: cancellationToken);
+                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ExchangeName, routingKey: TurnRoutingKey, cancellationToken: cancellationToken);
+                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ExchangeName, routingKey: ScoresRoutingKey, cancellationToken: cancellationToken);
                     //--------
                 
                     Task HandleEventReceivedAsync(object sender, BasicDeliverEventArgs delivery)
