@@ -1,3 +1,5 @@
+// Game.Core has ZERO dependencies on gRPC or RabbitMQ (Clean / Hexagonal Architecture).
+// It defines all domain models, rule exceptions, abstractions, and internal game state.
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 
@@ -10,6 +12,7 @@ public enum GameStatus
     Finished
 }
 
+// Domain error categories later translated by GameGrpcService.ToRpcException() into HTTP/2 gRPC StatusCodes.
 public enum GameError
 {
     InvalidName,
@@ -22,12 +25,13 @@ public enum GameError
     NotPlayersTurn
 }
 
+// Thrown whenever a game rule is violated; prevents corrupt state without exposing transport details.
 public sealed class GameRuleException(GameError error, string message) : Exception(message)
 {
     public GameError Error { get; } = error;
 }
 
-
+// Thrown when RabbitMQ fails so GameCoordinator can catch it as a non-fatal warning (graceful degradation).
 public sealed class GameEventDeliveryException(string message, Exception innerException)
     : Exception(message, innerException)
 {
@@ -69,6 +73,7 @@ public sealed record ScoresUpdatedEvent(
     Guid? WinnerId)
     : GameEvent(GameId);
 
+// Interfaces decouple Core rules from real randomness/RabbitMQ so unit tests can inject fakes in ~200ms.
 public interface IDiceRoller
 {
     (int First, int Second) Roll();
@@ -77,6 +82,7 @@ public interface IDiceRoller
 public sealed class RandomDiceRoller : IDiceRoller
 {
     public (int First, int Second) Roll() =>
+        // Random.Shared is thread-safe across concurrent ASP.NET requests.
         (Random.Shared.Next(1, 7), Random.Shared.Next(1, 7));
 }
 
@@ -85,12 +91,15 @@ public interface IGameEventPublisher
     ValueTask PublishAsync(GameEvent gameEvent, CancellationToken cancellationToken);
 }
 
+// Internal mutable game state kept safely on the Server; never exposed directly over the network.
 internal sealed class GameState(
     Guid id,
     string name,
     int capacity,
     PlayerState creator)
 {
+    // Async signal for waiting players when it isn't their turn yet.
+    // RunContinuationsAsynchronously prevents continuations from running synchronously inside locks (avoids deadlocks).
     private TaskCompletionSource _turnChanged =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -100,12 +109,15 @@ internal sealed class GameState(
     public GameStatus Status { get; set; } = GameStatus.WaitingForPlayers;
     public List<PlayerState> Players { get; } = [creator];
     public Dictionary<Guid, PlayerState> PlayersById { get; } = new() { [creator.Id] = creator };
+    // FIFO round-robin queue: TryPeek = active player; after rolling, TryDequeue + Enqueue rotates turns.
     public ConcurrentQueue<PlayerState> TurnOrder { get; } = new([creator]);
     public Guid? WinnerId { get; set; }
     public Task TurnChanged => _turnChanged.Task;
 
     public void NotifyTurnChanged()
     {
+        // Swap BEFORE calling TrySetResult()! A TaskCompletionSource completes only once; replacing it first
+        // ensures the next waiting loop gets a fresh incomplete task instead of spinning infinitely on the old completed one.
         var previousTurnChanged = _turnChanged;
         _turnChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         previousTurnChanged.TrySetResult();

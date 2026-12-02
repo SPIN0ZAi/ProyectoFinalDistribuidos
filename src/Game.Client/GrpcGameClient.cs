@@ -7,6 +7,8 @@ using ProtoGameStatus = Game.Contracts.GameStatus;
 
 namespace Game.Client;
 
+// Client-side gRPC adapter (symmetric counterpart to GameGrpcService on Server).
+// Hides all HTTP/2, Protobuf, and RpcException details behind IPlayerGameClient so ConsoleGame stays clean.
 public sealed class GrpcGameClient : IPlayerGameClient, IAsyncDisposable
 {
     private readonly GrpcChannel _channel;
@@ -14,7 +16,8 @@ public sealed class GrpcGameClient : IPlayerGameClient, IAsyncDisposable
 
     public GrpcGameClient(string serverAddress, HttpMessageHandler? httpHandler = null)
     {
-        // inicializa y cliente gRPC con la dirección del servidor y el manejador HTTP opcional.
+        // Creates ONE long-lived multiplexed HTTP/2 channel to the server.
+        // Optional httpHandler lets integration tests plug in an in-memory TestServer without opening real ports!
         _channel = httpHandler is null
             ? GrpcChannel.ForAddress(serverAddress) 
             : GrpcChannel.ForAddress(serverAddress, new GrpcChannelOptions{ HttpHandler = httpHandler }); 
@@ -31,6 +34,7 @@ public sealed class GrpcGameClient : IPlayerGameClient, IAsyncDisposable
             1. Prepara la solicitud gRPC. Crea un objeto CreateGameRequest y asigna:
                 A Name, el nombre de la partida recibido en el parámetro name.
                 A PlayerCount, el número de jugadores recibido en playerCount.
+            
             2. Llama al servidor. Usa _client.CreateGameAsync con la solicitud anterior y pasa cancellationToken como token de cancelación. Espera la respuesta con await y guárdala en una variable, por ejemplo reply.
             3. Convierte el estado recibido. La respuesta contiene el estado de la partida en reply.State, expresado con los tipos del contrato gRPC. Pásalo a ToSnapshot y guarda el resultado en state, que utiliza los modelos de la aplicación.
 
@@ -105,6 +109,8 @@ public sealed class GrpcGameClient : IPlayerGameClient, IAsyncDisposable
 
         }, cancellationToken);
 
+    // Unified error translator: catches raw gRPC RpcException (unless intentionally cancelled by client)
+    // and wraps it in a friendly GameClientException so the terminal UI prints clean text instead of crashing!
     private static async Task<T> CallAsync<T>(
         Func<Task<T>> call,
         CancellationToken cancellationToken)
@@ -123,6 +129,7 @@ public sealed class GrpcGameClient : IPlayerGameClient, IAsyncDisposable
         }
     }
 
+    // Maps the wire Protobuf GameState message back into immutable C# domain models (GameSnapshot).
     private static GameSnapshot ToSnapshot(Game.Contracts.GameState? state)
     {
         if (state is null)
