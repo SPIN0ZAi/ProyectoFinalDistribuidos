@@ -5,6 +5,8 @@ using System.Text;
 
 namespace Game.Client;
 
+// Client UI Orchestrator: connects keyboard input, gRPC commands (IPlayerGameClient),
+// live RabbitMQ push events (IPlayerEventSubscriber), and Spectre.Console rendering.
 public sealed class ConsoleGame(
     IPlayerGameClient gameClient,
     IPlayerEventSubscriber eventSubscriber,
@@ -13,12 +15,14 @@ public sealed class ConsoleGame(
 {
     private readonly IAnsiConsole _ansiConsole = ansiConsole;
     private readonly IAnsiConsoleInput _consoleInput = consoleInput ?? ansiConsole.Input;
+    // Local client-side cache: remembers which game/player we are and stores latest scores/dice for rendering.
     private Guid? _gameId;
     private Guid? _playerId;
     private GameSnapshot? _currentState;
     private (int FirstDie, int SecondDie)? _lastRoll;
-    // BEGIN SOLUTION
+    // Tracks whether the RabbitMQ "highway" is healthy; if false, we fall back to gRPC GetState ("dirt road").
     private bool _eventStreamAvailable = true;
+    // Buffers RabbitMQ events arriving BEFORE JoinGameAsync's gRPC reply returns _gameId (eliminates join race condition!).
     private List<GameEvent>? _eventsPendingGameAssociation;
     private const int MaximumLiveMessages = 12;
     private const int WinningScore = 20;
@@ -32,6 +36,7 @@ public sealed class ConsoleGame(
         Task<bool>? eventRead = null;
         try
         {
+            // Try connecting to RabbitMQ at startup; if offline, fall back to gRPC polling mode instead of crashing.
             try
             {
                 await eventSubscriber.StartAsync(cancellationToken);
@@ -67,6 +72,8 @@ public sealed class ConsoleGame(
                         cancellationToken: cancellationToken);
                     while (true)
                     {
+                        // Multiplex keyboard keypresses AND incoming RabbitMQ push events simultaneously!
+                        // Task.WhenAny wakes immediately whenever either user types OR another player rolls, keeping UI live.
                         var completed = eventRead is null
                             ? inputRead
                             : await Task.WhenAny(inputRead, eventRead);
@@ -91,6 +98,7 @@ public sealed class ConsoleGame(
                                 var currentEventEnumerator = eventEnumerator ??
                                     throw new InvalidOperationException("El flujo de eventos no está inicializado.");
                                 var gameEvent = currentEventEnumerator.Current;
+                                // If we're currently inside JoinGameAsync, buffer early RabbitMQ events until _gameId is set!
                                 if (_eventsPendingGameAssociation is { } pendingEvents)
                                 {
                                     pendingEvents.Add(gameEvent);
@@ -598,7 +606,7 @@ public sealed class ConsoleGame(
                         playerCount,
                         cancellationToken);
 
-                        // asignar a _gameId, _playerId y _currentState con los valores de result
+                    // Store the newly created game/player IDs and initial snapshot in our local cache.
                     _gameId = result.GameId;
                     _playerId = result.PlayerId;
                     _currentState = result.State;
@@ -614,26 +622,28 @@ public sealed class ConsoleGame(
                         break;
                     }
 
+                    // Race-condition fix! Server publishes TurnChanged + ScoresUpdated to RabbitMQ BEFORE returning gRPC JoinGameReply.
+                    // Because RabbitMQ can arrive first while _gameId is still null, we buffer events here and replay them right after!
                     var pendingEvents = new List<GameEvent>();
                     _eventsPendingGameAssociation = pendingEvents;
                     JoinGameResult result;
                     try
                     {
-                        // llamar JoinGameAsync(arguments, cancellationToken) y asignar a result
-                        result=await gameClient.JoinGameAsync(arguments, cancellationToken);
-                        //--------
+                        result  = await gameClient.JoinGameAsync(arguments, cancellationToken);
                     }
                     finally
                     {
+                        // Always clear buffer pointer in finally even if JoinGameAsync throws an exception.
                         _eventsPendingGameAssociation = null;
                     }
     
-                    // asignar a _gameId, _playerId y _currentState con los valores de result
-                    _gameId = result.State.Id; // <-- JoinGameResult uses result.State.Id!
+                    // Note: JoinGameResult gets GameId from result.State.Id (unlike CreateGameResult.GameId).
+                    _gameId = result.State.Id;
                     _playerId = result.PlayerId;
                     _currentState = result.State;
                     _lastRoll = null;
                     await output.WriteLineAsync($"Unido a la partida {result.State.Name}.");
+                    // Replay any buffered RabbitMQ events that matched our newly assigned _gameId.
                     foreach (var gameEvent in pendingEvents.Where(gameEvent => gameEvent.GameId == _gameId))
                     {
                         ApplyGameEvent(gameEvent);
@@ -650,28 +660,24 @@ public sealed class ConsoleGame(
                         break;
                     }
 
+                    // Unicast query directly to Server over gRPC (fast read path; always up-to-date even without RabbitMQ).
                     _currentState = await gameClient.GetStateAsync(statusGameId, cancellationToken);
                     await WriteSnapshotAsync(_currentState, output);
                     break;
                 case "lanzar":
-                    /*
-                    1. Comprueba que el jugador está en una partida. Verifica que _gameId y _playerId contienen identificadores GUID. Si alguno falta, escribe «Primero crea o únete a una partida.» y sal del caso actual con break. Si ambos son válidos, guárdalos como rollGameId y rollPlayerId.
-                    2. Consulta el estado si no llegan eventos. Si _eventStreamAvailable es falso, llama de forma asíncrona a gameClient.GetStateAsync con rollGameId y cancellationToken. Muestra el estado obtenido mediante WriteSnapshotAsync, pasando también output.
-                    3. Solicita la tirada. Llama a gameClient.RollAsync con los identificadores de partida y jugador y el token de cancelación. Espera el resultado y guárdalo en roll.
-                    4. Actualiza los datos locales. Guarda roll.State en _currentState y los valores roll.FirstDie y roll.SecondDie como pareja en _lastRoll.
-                    5. Muestra el resultado. Escribe en output los valores de ambos dados y el mensaje «Puntuación actualizada.».
-                    6. Muestra la advertencia si corresponde. Llama a WriteWarningAsync con roll.EventDeliveryWarning y output, y espera a que termine.
-                    */
                     {
                         if (_gameId is not Guid rollGameId || _playerId is not Guid rollPlayerId) {
                             await output.WriteLineAsync("Primero crea o únete a una partida.");
                             break;
                         }
+                        // Graceful degradation fallback ("dirt road"): if RabbitMQ stream broke, reconcile state via gRPC before rolling!
                         if (!_eventStreamAvailable) { 
                             _currentState = await gameClient.GetStateAsync(rollGameId, cancellationToken);
                             await WriteSnapshotAsync(_currentState, output); 
                         }
-                        var roll = await gameClient.RollAsync(rollGameId, rollPlayerId, cancellationToken); _currentState = roll.State; _lastRoll = (roll.FirstDie, roll.SecondDie);
+                        var roll = await gameClient.RollAsync(rollGameId, rollPlayerId, cancellationToken);
+                        _currentState = roll.State;
+                        _lastRoll = (roll.FirstDie, roll.SecondDie);
                         await output.WriteLineAsync($"Dados: {roll.FirstDie} y {roll.SecondDie}. Puntuación actualizada.");
                         await WriteWarningAsync(roll.EventDeliveryWarning, output);
                         break;
@@ -685,6 +691,7 @@ public sealed class ConsoleGame(
         }
         catch (GameClientException exception)
         {
+            // Displays server gRPC validation errors cleanly without crashing the console app.
             await output.WriteLineAsync($"Error gRPC ({exception.StatusCode}): {exception.Message}");
         }
 

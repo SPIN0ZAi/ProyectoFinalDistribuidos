@@ -9,6 +9,8 @@ using RabbitMQ.Client.Exceptions;
 
 namespace Game.Client;
 
+// Client-side RabbitMQ subscriber: creates a private temporary queue per player and streams incoming events
+// into a thread-safe System.Threading.Channels.Channel<GameEvent> for ConsoleGame to consume asynchronously.
 public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
     : IPlayerEventSubscriber, IAsyncDisposable
 {
@@ -34,15 +36,13 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
             }
 
             await DisposeResourcesAsync();
+            // Bridge between RabbitMQ callback threads and ConsoleGame's UI loop (non-blocking producer/consumer channel).
             var events = Channel.CreateUnbounded<GameEvent>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
             try
             {
-                /*
-                1. Crea la factoría de conexiones.
-                2. Inicializa la conexión con la factoría.
-                */
+                // 1 & 2. Connect to the RabbitMQ broker using Host/Port/Credentials from options.
                 var factory = new ConnectionFactory
                 { 
                     HostName = ConnectionOptions.Host, 
@@ -54,23 +54,40 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                 IChannel? channel = null;
                 try
                 {
-                    // 3. Inicializa el canal con la conexión.
-                    // 4. Declara el exchange con el nombre ExchangeName, tipo "topic" y durable.
+                    // 3 & 4. Open AMQP channel and declare durable Topic exchange (must match Server's ExchangeDeclareAsync).
                     channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
-                    await channel.ExchangeDeclareAsync(exchange: ExchangeName, type: ExchangeType.Topic, durable: true, autoDelete: false, cancellationToken: cancellationToken);
-                    //--------
-                    
-                    /*
-                    5. Declara una cola temporal y exclusiva para recibir los eventos.
-                    6. Vincula la cola al exchange con la routing key TurnRoutingKey.
-                    7. Vincula la cola al exchange con la routing key ScoresRoutingKey.
-                    (o crea dos colas separadas, una para cada routing key, y vincula cada una al exchange con su routing key correspondiente)
-                    */
-                    var queue = await channel.QueueDeclareAsync(queue: string.Empty, durable: false, exclusive: true, autoDelete: true, cancellationToken: cancellationToken);
-                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ExchangeName, routingKey: TurnRoutingKey, cancellationToken: cancellationToken);
-                    await channel.QueueBindAsync(queue: queue.QueueName, exchange: ExchangeName, routingKey: ScoresRoutingKey, cancellationToken: cancellationToken);
-                    //--------
-                
+                    await channel.ExchangeDeclareAsync(
+                        exchange: ExchangeName, 
+                        type: ExchangeType.Topic, 
+                        durable: true, 
+                        autoDelete: false, 
+                        cancellationToken: cancellationToken);
+
+                    // 5. Declare an anonymous, exclusive, auto-delete queue per client (amq.gen-...):
+                    // - Why NOT share 1 queue? Shared queues round-robin messages so only 1 player would get each update!
+                    // - exclusive: true -> only this player reads it; autoDelete: true -> broker cleans RAM on exit!
+                    var queue = await channel.QueueDeclareAsync(
+                        queue: string.Empty, 
+                        durable: false, 
+                        exclusive: true, 
+                        autoDelete: true,
+                        cancellationToken: cancellationToken);
+
+                    // 6 & 7. Bind THIS single queue to BOTH routing keys (Turn + Scores) rather than 2 separate queues,
+                    // guaranteeing strict FIFO delivery order so scores never overtake turn changes!
+                    await channel.QueueBindAsync(
+                        queue: queue.QueueName, 
+                        exchange: ExchangeName, 
+                        routingKey: TurnRoutingKey, 
+                        cancellationToken: cancellationToken);
+
+                    await channel.QueueBindAsync(
+                        queue: queue.QueueName, 
+                        exchange: ExchangeName, 
+                        routingKey: ScoresRoutingKey, 
+                        cancellationToken: cancellationToken);
+
+                    // Callback fired whenever RabbitMQ pushes a message into our temporary queue.
                     Task HandleEventReceivedAsync(object sender, BasicDeliverEventArgs delivery)
                     {
                         try
@@ -88,6 +105,8 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                         return Task.CompletedTask;
                     }
 
+                    // Callback fired if RabbitMQ broker stops/crashes mid-game: marks the stream closed with an exception
+                    // so ConsoleGame sets _eventStreamAvailable = false and falls back to gRPC GetStateAsync ("dirt road").
                     Task HandleConsumerShutdownAsync(object sender, ShutdownEventArgs shutdown)
                     {
                         if (!cancellationToken.IsCancellationRequested)
@@ -101,38 +120,38 @@ public sealed class RabbitGameEventSubscriber(RabbitMqConnectionOptions options)
                         return Task.CompletedTask;
                     }
 
-                    // 8. Crea un consumidor asíncrono y suscríbete a los eventos Received y Shutdown con los manejadores anteriores.
-                    var consumer = new AsyncEventingBasicConsumer(channel); consumer.ReceivedAsync += HandleEventReceivedAsync; consumer.ShutdownAsync += HandleConsumerShutdownAsync;
-                    //--------
+                    // 8. Register async event handlers (RabbitMQ.Client v7 uses ReceivedAsync & ShutdownAsync).
+                    var consumer = new AsyncEventingBasicConsumer(channel); 
+                    consumer.ReceivedAsync += HandleEventReceivedAsync; 
+                    consumer.ShutdownAsync += HandleConsumerShutdownAsync;
 
-                    // 9. Inicia la suscripción a la cola con el consumidor creado, usando autoAck = true.
-                    await channel.BasicConsumeAsync(queue: queue.QueueName, autoAck:true, consumer: consumer, cancellationToken: cancellationToken); 
-                    //--------
+                    // 9. Start consuming messages immediately with autoAck: true (ephemeral live updates).
+                    await channel.BasicConsumeAsync(
+                        queue: queue.QueueName, 
+                        autoAck:true, 
+                        consumer: consumer, 
+                        cancellationToken: cancellationToken); 
                     
-                    // 10. Asigna la conexión (connection), el canal (channel) y el canal de eventos (events) a los campos de la clase (_connection, _channel, _events).
+                    // 10. Commit handles to class fields only after everything succeeded.
                     _connection = connection; 
                     _channel = channel; 
                     _events = events;
-                    //--------
 
                 }
                 catch
                 {
                     if (channel is not null)
                     {
-                        // dispose del canal
                         await channel.DisposeAsync();
                     }
 
-                    //dispose de la conexión
                     await connection.DisposeAsync();
-                    //--------
-
                     throw;
                 }
             }
             catch (Exception exception) when (IsBrokerFailure(exception))
             {
+                // Complete the channel cleanly and throw GameEventSubscriptionException so ConsoleGame starts in degraded mode!
                 events.Writer.TryComplete();
                 throw new GameEventSubscriptionException(
                     "No se pudo iniciar la suscripción a RabbitMQ.",

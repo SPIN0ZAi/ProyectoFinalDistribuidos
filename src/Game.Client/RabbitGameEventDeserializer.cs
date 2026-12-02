@@ -4,11 +4,13 @@ using Google.Protobuf;
 
 namespace Game.Client;
 
+// Converts raw RabbitMQ JSON bytes back into C# GameEvent records using Protobuf JsonParser.
 public static class RabbitGameEventDeserializer
 {
     public static GameEvent Deserialize(string routingKey, ReadOnlyMemory<byte> body)
     {
         var json = Encoding.UTF8.GetString(body.Span);
+        // Route payload according to which Topic routing key triggered delivery.
         return routingKey switch
         {
             RabbitGameEventSubscriber.TurnRoutingKey => DeserializeTurn(
@@ -19,6 +21,7 @@ public static class RabbitGameEventDeserializer
         };
     }
 
+    // Proto3 encodes null integers as 0; convert 0 back into C# nullable int? for current/winner player numbers.
     private static TurnChangedEvent DeserializeTurn(Game.Contracts.TurnEvent message) =>
         new(
             ParseGameId(message.GameId),

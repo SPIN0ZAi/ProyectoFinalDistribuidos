@@ -1,72 +1,86 @@
 syntax = "proto3";
 
+// Shared Protobuf contract compiled into BOTH Game.Server and Game.Client via Grpc.Tools.
+// Keeping RPCs and event schemas in one file gives both sides a Single Source of Truth.
 option csharp_namespace = "Game.Contracts";
 package distributed_dice;
 
-//
-// Completar los huecos marcados con ###
-//
-
+// 4 synchronous 1-to-1 RPC commands exposed over HTTP/2 gRPC.
+// We use gRPC for actions that need an immediate reply or validation error.
 service GameService {
-rpc CreateGame (CreateGameRequest) returns (GameReply);
-rpc JoinGame (JoinGameRequest) returns (GameReply);
-rpc GetState (GetStateRequest) returns (GameReply);
-rpc Roll (RollRequest) returns (GameReply);
+  rpc CreateGame (CreateGameRequest) returns (GameReply);
+  rpc JoinGame (JoinGameRequest) returns (GameReply);
+  rpc GetState (GetStateRequest) returns (GameReply); // Also used as fallback if RabbitMQ goes down
+  rpc Roll (RollRequest) returns (GameReply);
 }
 
 message CreateGameRequest {
-string name = 1;
-int32 player_count = 2;
+  string name = 1; // Field tags (= 1, = 2) are sent as numbers over the binary wire instead of field names
+  int32 player_count = 2;
 }
+
 message JoinGameRequest {
-string name = 1;
+  string name = 1;
 }
+
 message GetStateRequest {
-string game_id = 1;
+  string game_id = 1;
 }
+
 message RollRequest {
-string game_id = 1;
-string player_id = 2;
+  string game_id = 1;
+  string player_id = 2;
 }
+
+// Unified reply envelope so every gRPC operation returns the latest snapshot + optional RabbitMQ warning.
 message GameReply {
-GameState state = 1;
-string player_id = 2;
-int32 first_die = 3;
-int32 second_die = 4;
-string event_delivery_warning = 5;
+  GameState state = 1;
+  string player_id = 2;
+  int32 first_die = 3;
+  int32 second_die = 4;
+  // Non-empty only when RabbitMQ fails (graceful degradation warning so the game keeps going).
+  string event_delivery_warning = 5;
 }
+
 message GameState {
-string game_id = 1;
-string name = 2;
-int32 capacity = 3;
-GameStatus status = 4;
-repeated Player players = 5;
-string current_player_id = 6;
-string winner_id = 7;
+  string game_id = 1; // Protobuf has no Guid type, so we send hyphenated UUID strings ("D")
+  string name = 2;
+  int32 capacity = 3;
+  GameStatus status = 4;
+  repeated Player players = 5;
+  // Empty string "" represents C# Guid? == null because proto3 primitives are non-nullable.
+  string current_player_id = 6;
+  string winner_id = 7;
 }
+
 message Player {
-string player_id = 1;
-int32 number = 2;
-int32 score = 3;
+  string player_id = 1;
+  int32 number = 2;
+  int32 score = 3;
 }
 
 enum GameStatus {
-GAME_STATUS_WAITING_FOR_PLAYERS = 0;
-GAME_STATUS_IN_PROGRESS = 1;
-GAME_STATUS_FINISHED = 2;
+  GAME_STATUS_WAITING_FOR_PLAYERS = 0;
+  GAME_STATUS_IN_PROGRESS = 1;
+  GAME_STATUS_FINISHED = 2;
 }
+
+// Asynchronous 1-to-N multicast event payloads serialized to JSON and published over RabbitMQ Topic Exchange.
+// Since players are numbered 1..4, 0 unambiguously represents null (no current player / no winner yet).
 message TurnEvent {
-string game_id = 1;
-int32 current_player_number = 2;
-int32 winner_player_number = 3;
+  string game_id = 1;
+  int32 current_player_number = 2;
+  int32 winner_player_number = 3;
 }
+
 message PlayerScore {
-string player_id = 1;
-int32 player_number = 2;
-int32 score = 3;
+  string player_id = 1;
+  int32 player_number = 2;
+  int32 score = 3;
 }
+
 message ScoresEvent {
-string game_id = 1;
-repeated PlayerScore scores = 2;
-int32 winner_player_number = 3;
+  string game_id = 1;
+  repeated PlayerScore scores = 2;
+  int32 winner_player_number = 3;
 }
