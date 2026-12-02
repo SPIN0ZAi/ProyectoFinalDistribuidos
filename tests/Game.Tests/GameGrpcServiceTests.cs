@@ -100,7 +100,6 @@ public class GameGrpcServiceTests
     }
 }
 
-// Minimal stub for ServerCallContext to unit test gRPC services in isolation
 internal sealed class TestServerCallContext : ServerCallContext
 {
     private readonly Metadata _requestHeaders = new();

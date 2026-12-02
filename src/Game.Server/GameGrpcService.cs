@@ -6,16 +6,13 @@ using ProtoGameStatus = Game.Contracts.GameStatus;
 
 namespace Game.Server;
 
-// Server-side gRPC adapter ("the receptionist").
-// Contains ZERO game rules: validates string GUIDs, delegates to Singleton GameCoordinator,
-// translates C# GameSnapshot -> Protobuf GameReply, and converts GameRuleException -> gRPC StatusCode.
 public sealed class GameGrpcService : GameService.GameServiceBase
 {
     private readonly GameCoordinator _coordinator;
 
     public GameGrpcService(GameCoordinator coordinator)
     {
-        // Injected by ASP.NET DI container as a single shared instance across all clients.
+
         _coordinator = coordinator;
     }
 
@@ -25,7 +22,7 @@ public sealed class GameGrpcService : GameService.GameServiceBase
     {
         try
         {
-            // Pass context.CancellationToken so if the client disconnects, server work aborts cleanly.
+
             var result = await _coordinator.CreateGameAsync(
                 request.Name, request.PlayerCount, context.CancellationToken);
 
@@ -34,10 +31,10 @@ public sealed class GameGrpcService : GameService.GameServiceBase
                 State = ToContract(result.State),
                 PlayerId = result.PlayerId.ToString("D")
             };
-        }  
+        }
         catch (GameRuleException exception)
         {
-            // Translate domain rule error into standard gRPC StatusCode instead of crashing with Internal (500).
+
             throw ToRpcException(exception);
         }
     }
@@ -54,7 +51,7 @@ public sealed class GameGrpcService : GameService.GameServiceBase
             {
                 State = ToContract(result.State),
                 PlayerId = result.PlayerId.ToString("D"),
-                // Empty string when RabbitMQ succeeded; warning text when RabbitMQ is offline.
+
                 EventDeliveryWarning = result.EventDeliveryWarning ?? string.Empty
             };
         }
@@ -66,7 +63,7 @@ public sealed class GameGrpcService : GameService.GameServiceBase
 
     public override Task<GameReply> GetState(GetStateRequest request, ServerCallContext context)
     {
-        // Reject malformed UUID strings immediately at the network boundary with InvalidArgument.
+
         if (!Guid.TryParse(request.GameId, out var gameId))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "El identificador de partida no es válido."));
@@ -88,14 +85,14 @@ public sealed class GameGrpcService : GameService.GameServiceBase
     public override async Task<GameReply> Roll(RollRequest request, ServerCallContext context)
     {
         if (!Guid.TryParse(request.GameId, out var gameId))
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "El identificador de partida no es válido."));     
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "El identificador de partida no es válido."));
 
         if (!Guid.TryParse(request.PlayerId, out var playerId))
             throw new RpcException(new Status(StatusCode.InvalidArgument, "El identificador de jugador no es válido."));
 
         try
         {
-            // Propagate CancellationToken: if a player waiting out-of-turn closes their terminal, RollAsync wakes & cancels.
+
             var result = await _coordinator.RollAsync(gameId, playerId, context.CancellationToken);
 
             return new GameReply
@@ -113,7 +110,6 @@ public sealed class GameGrpcService : GameService.GameServiceBase
         }
     }
 
-    // Converts internal C# domain snapshot into the wire-neutral Protobuf GameState message.
     private static Game.Contracts.GameState ToContract(GameSnapshot state)
     {
         var result = new Game.Contracts.GameState
@@ -142,7 +138,6 @@ public sealed class GameGrpcService : GameService.GameServiceBase
         return result;
     }
 
-    // Maps Game.Core domain errors to semantic gRPC StatusCodes so clients know WHY a request was rejected.
     private static RpcException ToRpcException(GameRuleException exception)
     {
         var status = exception.Error switch

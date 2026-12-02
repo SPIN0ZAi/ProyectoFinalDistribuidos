@@ -153,7 +153,7 @@ public class GameCoordinatorTests
         var createResult = await _coordinator.CreateGameAsync("Match", 2);
         var joinResult = await _coordinator.JoinGameAsync("Match");
 
-        _diceRoller.Enqueue(3, 4); // Total 7
+        _diceRoller.Enqueue(3, 4);
 
         var rollResult = await _coordinator.RollAsync(createResult.GameId, createResult.PlayerId);
 
@@ -161,7 +161,7 @@ public class GameCoordinatorTests
         Assert.Equal(4, rollResult.SecondDie);
         var player1 = rollResult.State.Players.First(p => p.Id == createResult.PlayerId);
         Assert.Equal(7, player1.Score);
-        Assert.Equal(joinResult.PlayerId, rollResult.State.CurrentPlayerId); // Turn rotated to player 2
+        Assert.Equal(joinResult.PlayerId, rollResult.State.CurrentPlayerId);
     }
 
     [Fact]
@@ -170,9 +170,9 @@ public class GameCoordinatorTests
         var createResult = await _coordinator.CreateGameAsync("Match", 2);
         await _coordinator.JoinGameAsync("Match");
 
-        _diceRoller.Enqueue(6, 6); // 12
-        _diceRoller.Enqueue(1, 1); // Player 2 roll
-        _diceRoller.Enqueue(5, 5); // Player 1 roll: 12 + 10 = 22 -> WIN
+        _diceRoller.Enqueue(6, 6);
+        _diceRoller.Enqueue(1, 1);
+        _diceRoller.Enqueue(5, 5);
 
         await _coordinator.RollAsync(createResult.GameId, createResult.PlayerId);
         var state = _coordinator.GetState(createResult.GameId);
@@ -207,7 +207,6 @@ public class GameCoordinatorTests
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
 
-        // Player 2 attempts to roll while it's Player 1's turn
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             _coordinator.RollAsync(createResult.GameId, joinResult.PlayerId, cts.Token));
     }
