@@ -2,8 +2,6 @@ using Microsoft.Extensions.Configuration;
 
 namespace Game.Client;
 
-// Client-side configuration loader: Environment variables (RABBITMQ_HOST, etc.) override appsettings.json
-// so friends can switch Server/Broker laptops without recompiling code!
 public sealed record RabbitMqConnectionOptions(string Host, string UserName, string Password, int Port = 5672)
 {
     public static RabbitMqConnectionOptions FromConfiguration(IConfiguration configuration) =>

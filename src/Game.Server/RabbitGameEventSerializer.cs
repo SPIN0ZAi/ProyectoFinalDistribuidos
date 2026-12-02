@@ -4,15 +4,13 @@ using Google.Protobuf;
 
 namespace Game.Server;
 
-// Serializes Game.Core events into (RoutingKey, UTF-8 JSON bytes) using Protobuf's JsonFormatter.
-// Why Protobuf JSON? It reuses TurnEvent/ScoresEvent from contracts/game.proto so Server & Client share one schema!
 public static class RabbitGameEventSerializer
 {
     public static (string RoutingKey, byte[] Body) Serialize(GameEvent gameEvent)
     {
         var (routingKey, json) = gameEvent switch
         {
-            // Proto3 primitives aren't nullable, so 0 means "no current player" / "no winner yet".
+
             TurnChangedEvent turn =>
                 (RabbitGameEventPublisher.TurnRoutingKey, JsonFormatter.Default.Format(new Game.Contracts.TurnEvent
                 {

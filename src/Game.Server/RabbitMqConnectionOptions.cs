@@ -2,8 +2,6 @@ using Microsoft.Extensions.Configuration;
 
 namespace Game.Server;
 
-// Loads RabbitMQ connection settings with 12-Factor precedence:
-// Environment variables (RABBITMQ_HOST, RABBITMQ_PORT, etc.) ALWAYS override appsettings.json so Docker/LAN needs zero code edits!
 public sealed record RabbitMqConnectionOptions(string Host, string UserName, string Password, int Port = 5672)
 {
     public static RabbitMqConnectionOptions FromConfiguration(IConfiguration configuration) =>
